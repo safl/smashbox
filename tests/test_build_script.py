@@ -10,6 +10,7 @@ here, so a stub stands in for it.
 
 import importlib.util
 import struct
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -90,3 +91,32 @@ def test_rejects_dynamic_qemu_aarch64(script, monkeypatch, tmp_path):
     dynamic = str(_elf(tmp_path / "qemu-aarch64", [PT_LOAD, PT_INTERP]))
     monkeypatch.setattr(script.shutil, "which", _which({"qemu-aarch64": dynamic}))
     assert script._find_qemu_aarch64() is None
+
+
+def test_image_is_trixie():
+    config = (SCRIPT.parent.parent / "configs/rpi.toml").read_text(encoding="utf-8")
+    assert config.count("-raspios-trixie-arm64-lite.img.xz") == 2
+
+
+def test_install_script_disables_cloud_init(script):
+    install = script._render_install_script()
+    assert "touch /etc/cloud/cloud-init.disabled" in install
+    assert "systemctl mask userconfig.service" in install
+
+
+def test_cloud_init_seeds_are_removed(script, monkeypatch, tmp_path):
+    monkeypatch.setattr(script, "_run_sudo", subprocess.call)
+    for name in (*script.CLOUD_INIT_SEEDS, "config.txt", "cmdline.txt"):
+        (tmp_path / name).write_text("x\n")
+    assert script._remove_cloud_init_seeds(tmp_path) == 0
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["cmdline.txt", "config.txt"]
+
+
+def test_pi_user_gets_a_login_shell(script):
+    # Pi OS already has pi, with /usr/sbin/nologin, so setting the shell
+    # inside the useradd branch would not reach it.
+    install = script._render_install_script()
+    created = install.index("useradd --create-home --shell /bin/bash pi")
+    branch_end = install.index("fi\n", created)
+    assert install.index("usermod --shell /bin/bash pi\n") > branch_end
+    assert "rm -f /etc/ssh/sshd_config.d/rename_user.conf\n" in install

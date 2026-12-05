@@ -35,8 +35,8 @@ fail_fast = true
 # Pinned Pi OS Lite arm64 release. The rest of the pipeline (partition
 # layout, apt package names, plymouth theme) is tested against this
 # exact one — bump the URL deliberately, not casually.
-source.url = "https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2024-11-19/2024-11-19-raspios-bookworm-arm64-lite.img.xz"
-source.path = "{{ local.env.HOME }}/system_imaging/cloud/2024-11-19-raspios-bookworm-arm64-lite.img.xz"
+source.url = "https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-12-04/2026-12-04-raspios-trixie-arm64-lite.img.xz"
+source.path = "{{ local.env.HOME }}/system_imaging/cloud/2026-12-04-raspios-trixie-arm64-lite.img.xz"
 
 # Raw image path during build.
 disk.raw_path = "{{ local.env.HOME }}/system_imaging/disk/smashbox-rpi-arm64.img"

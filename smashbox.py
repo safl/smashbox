@@ -46,7 +46,7 @@ if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
     os.environ.setdefault("SDL_VIDEODRIVER", "kmsdrm")
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
-# On the Raspberry Pi (Bookworm Lite has no Pulse/Pipewire installed),
+# On the Raspberry Pi (Pi OS Lite has no Pulse/Pipewire installed),
 # tell SDL to go straight to ALSA. Otherwise it probes pulse → pipewire
 # → alsa, eating ~30-150ms at init on each failed probe AND occasionally
 # falling back to the dummy driver if a half-installed pulse confuses it.

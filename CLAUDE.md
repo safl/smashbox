@@ -67,7 +67,7 @@ Uses `pygame._sdl2.video.Window` / `Renderer` / `Texture` rather than the classi
 
 ### Supervisor gate
 
-Exit is gated behind either holding the top-left `CORNER_SIZE` corner for `CORNER_HOLD_SECONDS`, or typing `SUPERVISOR_WORD` ("iddqd"). Inside the panel: `t` theme, `m` mute, `f` fullscreen, `g` mode, `r` reset, `q` quit, `Esc` resume. **Do not** add `TEXTINPUT` / `TEXTEDITING` to the `pygame.event.set_blocked` list — on Bookworm's pygame 2.1.x, that has been observed to leave `KEYDOWN.unicode` empty and silently break the iddqd backdoor.
+Exit is gated behind either holding the top-left `CORNER_SIZE` corner for `CORNER_HOLD_SECONDS`, or typing `SUPERVISOR_WORD` ("iddqd"). Inside the panel: `t` theme, `m` mute, `f` fullscreen, `g` mode, `r` reset, `q` quit, `Esc` resume. **Do not** add `TEXTINPUT` / `TEXTEDITING` to the `pygame.event.set_blocked` list — on Bookworm's pygame 2.1.x, that has been observed to leave `KEYDOWN.unicode` empty and silently break the iddqd backdoor. The image now has Trixie's pygame 2.6.1, where it has not been tried.
 
 ## Image build pipeline
 
@@ -83,26 +83,26 @@ Layout:
 
 Pipeline steps (all in `rpi_image_customize.py`):
 
-1. Download (cached at `~/system_imaging/cloud/`) and `xz -d` the pinned RPi OS Lite arm64 image.
+1. Download (cached at `~/system_imaging/cloud/`) and `xz -d` the pinned RPi OS Lite arm64 image (Trixie).
 2. `truncate` to `target_size_gib`, `losetup --partscan`, `parted resizepart 2 100%`, `e2fsck -fy`, `resize2fs`.
 3. Mount root + `boot/firmware`; bind-mount `/proc /sys /dev /dev/pts`.
 4. `cp -a rootfs/.` over the mounted root; `install` `smashbox.py` from the repo root into `/opt/smashbox/`.
-5. Boot-partition: comment out the stock `dtoverlay=vc4-kms-v3d` line, append the HDMI/audio fragment to `config.txt` with begin/end markers (idempotent), and fail unless exactly one `vc4-kms-v3d` overlay remains; strip `systemd.run=…` from `cmdline.txt` and append quiet/plymouth flags; `touch ssh`; delete `userconf.txt` + `firstrun.sh`.
+5. Boot-partition: comment out the stock `dtoverlay=vc4-kms-v3d` line, append the HDMI/audio fragment to `config.txt` with begin/end markers (idempotent), and fail unless exactly one `vc4-kms-v3d` overlay remains; append quiet/plymouth flags to `cmdline.txt`; `touch ssh`; delete the cloud-init seed files (`CLOUD_INIT_SEEDS`).
 6. Host-side `openssl passwd -6` to hash `pi_password` → handed to chroot via `/tmp/pi-creds`.
 7. Drop `qemu-aarch64-static` into the chroot. `chroot` and run the install script: `apt-get install` X + pygame stack + NetworkManager + plymouth, create `smashbox` + `pi` users, enable services, slim caches/docs/logs.
 8. Restore the original resolv.conf, remove qemu-static, zero free space (helps gzip), unmount everything, detach loop, `gzip -9`, write sha256 manifest.
 
 ### Kiosk boot story (load-bearing — don't break)
 
-- `tty1`: `getty@tty1` autologin drop-in (`rootfs/etc/systemd/system/getty@tty1.service.d/autologin.conf`) logs in user `smashbox`. Their `.bash_profile` (only on `tty1` with no `$DISPLAY`) runs `startx /opt/smashbox/start.sh -- vt1 -nocursor`. **Single owner of tty1.** The chroot install masks `userconfig.service` and the host-side boot-partition step deletes `firstrun.sh` + strips the `systemd.run=…` cmdline — both would steal tty1.
+- `tty1`: `getty@tty1` autologin drop-in (`rootfs/etc/systemd/system/getty@tty1.service.d/autologin.conf`) logs in user `smashbox`. Their `.bash_profile` (only on `tty1` with no `$DISPLAY`) runs `startx /opt/smashbox/start.sh -- vt1 -nocursor`. **Single owner of tty1.** The chroot install masks `userconfig.service`. The image is Pi OS Trixie Lite, which configures first boot with cloud-init; its default config would lock the `pi` user's password and set the hostname, so the install script disables cloud-init and the build removes its seed files from the boot partition.
 - `tty2`: stock `getty@tty2`. `Ctrl+Alt+F2` → log in as `pi` (NOPASSWD sudo) for rescue.
-- `sshd` enabled out of the box; `pi` user password baked in from `[smashbox] pi_password`. We **do not** use `/boot/firmware/userconf.txt` because that triggers `userconfig.service`, which would also fight for tty1.
+- `sshd` enabled out of the box; `pi` user password baked in from `[smashbox] pi_password`. We **do not** use `/boot/firmware/userconf.txt` because that triggers `userconfig.service`, which would also fight for tty1. The stock image already has a `pi` user with a `nologin` shell, left for `userconfig.service` to fix, so the install script sets its shell to bash and removes `/etc/ssh/sshd_config.d/rename_user.conf`.
 - `.bash_profile` runs `startx` rather than `exec startx` so when the app exits it can `tail` `~/smashbox.log` and `Xorg.0.log` errors to tty1 before getty respawns — debuggability without ssh.
 - `smashbox-wifi-unblock.service` runs `iw reg set $COUNTRY` + `rfkill unblock all` at boot. Without this, the radio is soft-blocked on first boot and wifi is invisible in `nmtui`.
 - Audio goes out the 3.5 mm jack to a powered speaker, because USB audio was flaky and HDMI audio never worked with the kiosk's monitor. The stock `config.txt` enables the jack (`dtparam=audio=on`); `rootfs/boot/firmware/smashbox.txt` drops HDMI audio (`vc4-kms-v3d,noaudio`), and the build comments out the stock `vc4-kms-v3d` line so the overlay loads once. Never put a `dtparam=` below that overlay line in the fragment: it becomes an overlay parameter, and the overlay's `audio` parameter turns HDMI audio back on. `start.sh` pins the jack's `PCM` control to -10 dB before launching: a fresh image would settle at -20 dB, and anything near 0 dB lets a toddler on the speaker's knob make it very loud. `rootfs/etc/modprobe.d/smashbox-no-usb-audio.conf` blocks `snd_usb_audio`, so the speaker, which takes its power over USB, never registers as a sound card.
 - `smashbox-cpu-perf.service` pins `cpufreq/scaling_governor` to `performance` so the ondemand-governor ramp-up doesn't show as a one-frame-late letter on a toddler's first press.
 
-If you touch tty1 ownership, plymouth, the cmdline, or `userconfig.service`/`firstrun.sh`, re-verify the single-owner-of-tty1 invariant — getting it wrong looks like a black screen on boot.
+If you touch tty1 ownership, plymouth, the cmdline, or `userconfig.service`/cloud-init, re-verify the single-owner-of-tty1 invariant — getting it wrong looks like a black screen on boot.
 
 ### Images and releases (GitHub Actions)
 

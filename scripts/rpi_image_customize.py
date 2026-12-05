@@ -22,17 +22,16 @@ Mirrors what ``image/build.sh`` used to do, just driven from cijoe:
 7. Boot-partition housekeeping (idempotent):
      * comment out the stock ``vc4-kms-v3d`` overlay and append the HDMI
        and audio fragment to ``config.txt`` with begin/end markers.
-     * strip any ``systemd.run=…`` from ``cmdline.txt`` (the rpi-os
-       first-boot wizard tail) so tty1 stays under our autologin
-       getty.
      * append quiet/plymouth flags to ``cmdline.txt``.
      * ``touch ssh`` to enable sshd at first boot.
-     * remove ``userconf.txt`` and ``firstrun.sh`` (the wizard).
+     * remove the cloud-init seed files (``CLOUD_INIT_SEEDS``); the
+       install script disables cloud-init.
 8. Generate the ``pi`` user password hash on the host via
    ``openssl passwd -6`` and hand it to the chroot via ``/tmp/pi-creds``.
 9. Drop a static ``qemu-aarch64`` into the chroot, then ``chroot`` in
    and run the install script: apt packages, ``smashbox`` kiosk
-   user, ``pi`` rescue user, service enables, image slimming.
+   user, ``pi`` rescue user, cloud-init disabled, service enables,
+   image slimming.
 10. Tear down mounts, detach the loop device, gzip the raw image,
     write a sha256 manifest.
 
@@ -94,6 +93,13 @@ QUIET_CMDLINE = (
     "systemd.show_status=0 splash plymouth.ignore-serial-consoles "
     "smashbox-quiet"
 )
+
+
+# Pi OS Trixie configures first boot with cloud-init from these files on
+# the boot partition. Its default config would lock the password of the
+# ``pi`` user the build creates and set the hostname, so the build
+# disables cloud-init and removes the seeds, which would have no effect.
+CLOUD_INIT_SEEDS = ("user-data", "meta-data", "network-config")
 
 
 def add_args(parser: ArgumentParser):
@@ -344,9 +350,7 @@ def _stage_and_chroot(
     if rc != 0:
         return rc
 
-    # /boot/firmware/cmdline.txt: strip the first-boot wizard's
-    # systemd.run=… (which would steal tty1 from our autologin getty)
-    # and append quiet/plymouth flags.
+    # /boot/firmware/cmdline.txt: append quiet/plymouth flags.
     rc = _edit_cmdline(boot_fw / "cmdline.txt")
     if rc != 0:
         return rc
@@ -354,10 +358,9 @@ def _stage_and_chroot(
     # ssh marker is in the overlay tree (lands via cp -a); also ensure
     # it's there in case someone deleted it.
     _run_sudo(["touch", str(boot_fw / "ssh")])
-    # Kill the rpi-os first-boot wizard outright — its userconfig.service
-    # would grab tty1 from our autologin getty.
-    _run_sudo(["rm", "-f", str(boot_fw / "userconf.txt")])
-    _run_sudo(["rm", "-f", str(boot_fw / "firstrun.sh")])
+    rc = _remove_cloud_init_seeds(boot_fw)
+    if rc != 0:
+        return rc
 
     # /etc/default/smashbox-wifi: country baked in for the
     # wifi-unblock service to read at every boot.
@@ -368,8 +371,7 @@ def _stage_and_chroot(
 
     # Generate the pi password hash on the host and hand it to the
     # chroot via /tmp/pi-creds. We deliberately do NOT use
-    # /boot/firmware/userconf.txt (which triggers userconfig.service,
-    # the tty1-stealer).
+    # /boot/firmware/userconf.txt, which userconfig.service reads.
     log.info(f"preparing pi user (password: {pi_password})")
     proc = subprocess.run(
         ["openssl", "passwd", "-6", pi_password],
@@ -494,6 +496,10 @@ def _render_install_script() -> str:
         if ! id pi >/dev/null 2>&1; then
             useradd --create-home --shell /bin/bash pi
         fi
+        # Pi OS ships pi with a nologin shell and an sshd banner, both
+        # meant to stay until userconfig.service runs; it is masked.
+        usermod --shell /bin/bash pi
+        rm -f /etc/ssh/sshd_config.d/rename_user.conf
         chpasswd -e < /tmp/pi-creds
         for g in sudo adm audio video render input plugdev dialout users; do
             if getent group "$g" >/dev/null; then
@@ -507,8 +513,8 @@ def _render_install_script() -> str:
         rm -f /tmp/pi-creds
         id pi
 
-        # Bookworm defaults to allowed_users=console which is fine on our
-        # tty1 case, but be explicit.
+        # Debian defaults to allowed_users=console, which covers our tty1
+        # case, but be explicit.
         mkdir -p /etc/X11
         cat > /etc/X11/Xwrapper.config <<'CFG'
         allowed_users=anybody
@@ -517,6 +523,10 @@ def _render_install_script() -> str:
 
         echo "[chroot] mask userconfig.service (we created users ourselves)"
         systemctl mask userconfig.service 2>/dev/null || true
+
+        echo "[chroot] disable cloud-init"
+        mkdir -p /etc/cloud
+        touch /etc/cloud/cloud-init.disabled
 
         echo "[chroot] enabling getty@tty1, getty@tty2 rescue, sshd, "\
 "NetworkManager, wifi-unblock, cpu-perf"
@@ -576,15 +586,17 @@ def _append_with_markers(
     return _append_sudo(target, appendage)
 
 
-def _edit_cmdline(cmdline_path: Path) -> int:
-    """Smashbox edits to /boot/firmware/cmdline.txt.
+def _remove_cloud_init_seeds(boot_fw: Path) -> int:
+    """Delete ``CLOUD_INIT_SEEDS`` from the mounted boot partition."""
+    for name in CLOUD_INIT_SEEDS:
+        if _run_sudo(["rm", "-f", str(boot_fw / name)]) != 0:
+            return errno.EIO
+    return 0
 
-    1. Strip any ``systemd.run=…`` suffix — the first-boot wizard adds
-       one that would otherwise grab tty1 before our autologin getty.
-    2. Append quiet/plymouth flags (idempotent via the
-       ``smashbox-quiet`` sentinel)."""
-    if _run_sudo(["sed", "-i", "s| systemd.run.*||", str(cmdline_path)]) != 0:
-        return errno.EIO
+
+def _edit_cmdline(cmdline_path: Path) -> int:
+    """Append quiet/plymouth flags to /boot/firmware/cmdline.txt,
+    idempotent via the ``smashbox-quiet`` sentinel."""
     rc = subprocess.call(
         ["sudo", "grep", "-q", "smashbox-quiet", str(cmdline_path)],
     )
