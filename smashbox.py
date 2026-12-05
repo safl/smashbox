@@ -1604,12 +1604,13 @@ def count_row_layout(end: int, w: int, h: int) -> list[tuple[int, int, int]]:
 # The Pi Supply PaPiRus ePaper HAT with the 2.7" panel, as the grown-up's
 # controls. Its four buttons sit along the panel's top edge (y = 0); each
 # entry is the button's BCM pin and the x of its centre on the panel,
-# measured on a test board.
+# measured on a test board. Left to right with the buttons on top, the
+# pins are 21, 20, 26 and 16.
 PAPIRUS_BUTTONS = {
-    "game": (16, 27),
-    "theme": (26, 78),
-    "vol-": (20, 128),
-    "vol+": (21, 178),
+    "game": (21, 27),
+    "theme": (20, 78),
+    "vol-": (26, 128),
+    "vol+": (16, 178),
 }
 PAPIRUS_LABELS = {"game": "Game", "theme": "Theme", "vol-": "Vol -", "vol+": "Vol +"}
 PAPIRUS_TITLES = {"smash": "Smash", "counting": "Counting", "counting-30": "Counting to 30",

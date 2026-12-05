@@ -147,6 +147,8 @@ def test_papirus_buttons():
     assert len(pins) == len(set(pins)) == 4
     by_x = sorted(smashbox.PAPIRUS_BUTTONS, key=lambda n: smashbox.PAPIRUS_BUTTONS[n][1])
     assert by_x == ["game", "theme", "vol-", "vol+"]
+    # Pressing the leftmost button must do what the leftmost label says.
+    assert [smashbox.PAPIRUS_BUTTONS[n][0] for n in by_x] == [21, 20, 26, 16]
     assert smashbox.PAPIRUS_LABELS.keys() == smashbox.PAPIRUS_BUTTONS.keys()
     assert set(smashbox.PAPIRUS_TITLES) == set(smashbox.Smashbox.GAME_STATES)
 
