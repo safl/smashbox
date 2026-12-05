@@ -130,7 +130,7 @@ def test_boot_config_drops_hdmi_audio():
 
 def test_jack_level_is_capped():
     start = Path(__file__).resolve().parent.parent / "rootfs/opt/smashbox/start.sh"
-    levels = re.findall(r"sset PCM (-?\d+(?:\.\d+)?)dB", start.read_text(encoding="utf-8"))
+    levels = re.findall(r"sset PCM -- (-?\d+(?:\.\d+)?)dB", start.read_text(encoding="utf-8"))
     assert levels and all(float(db) < 0 for db in levels)
 
 
@@ -161,14 +161,15 @@ def test_step_volume_stays_below_the_cap():
 
 def test_start_sh_sets_the_volume_cap():
     start = (Path(smashbox.__file__).parent / "rootfs/opt/smashbox/start.sh").read_text()
-    assert f"sset PCM {smashbox.VOLUME_MAX_DB}dB" in start
+    # Without the --, amixer reads a negative level as options.
+    assert f"sset PCM -- {smashbox.VOLUME_MAX_DB}dB" in start
 
 
 def test_set_jack_volume(monkeypatch):
     calls = []
     monkeypatch.setattr(smashbox.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
     smashbox.set_jack_volume(-19)
-    assert calls == [["amixer", "-q", "-c", "Headphones", "sset", "PCM", "-19dB"]]
+    assert calls == [["amixer", "-q", "-c", "Headphones", "sset", "PCM", "--", "-19dB"]]
 
     def missing(cmd, **kw):
         raise FileNotFoundError("amixer")

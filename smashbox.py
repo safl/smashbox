@@ -43,6 +43,7 @@ import math
 import os
 import queue
 import random
+import signal
 import socket
 import subprocess
 import time
@@ -1636,7 +1637,7 @@ def step_volume(db: int, steps: int) -> int:
 def set_jack_volume(db: int):
     """Set the 3.5 mm jack's PCM level, as start.sh does."""
     try:
-        subprocess.run(["amixer", "-q", "-c", "Headphones", "sset", "PCM", f"{db}dB"],
+        subprocess.run(["amixer", "-q", "-c", "Headphones", "sset", "PCM", "--", f"{db}dB"],
                        check=True, timeout=2)
     except (OSError, subprocess.SubprocessError) as e:
         print(f"[papirus] amixer: {e}", flush=True)
@@ -2992,13 +2993,19 @@ class Smashbox:
 
     # ------------------------------------------------------------------ loop
 
+    def _on_sigterm(self, _signum, _frame):
+        self.running = False
+
     def run(self):
+        # SDL turns SIGTERM into a QUIT event, which the loop ignores, so
+        # a shutdown would wait for systemd to send SIGKILL.
+        signal.signal(signal.SIGTERM, self._on_sigterm)
         clock = pygame.time.Clock()
         while self.running:
             dt = min(clock.tick(60) / 1000.0, 0.05)
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
-                    # Ignore — only the supervisor gate can actually quit.
+                    # Ignore: only the supervisor gate and SIGTERM quit.
                     continue
                 self.handle_event(event)
             self.handle_papirus()

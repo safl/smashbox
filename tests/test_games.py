@@ -6,6 +6,9 @@
 and its software renderer, which need neither a display nor GL."""
 
 import gc
+import os
+import signal
+import threading
 import time
 
 import pygame
@@ -175,3 +178,24 @@ def test_papirus_presses_reach_the_app(app, monkeypatch):
     assert volumes == [top - step, top - 2 * step, top - step]
     assert app.papirus.shown == (
         "counting", smashbox.THEME_ORDER[app.theme_idx], top - step)
+
+
+def test_sigterm_ends_the_main_loop(app):
+    # SDL turns SIGTERM into a QUIT event, which run() ignores.
+    previous = signal.getsignal(signal.SIGTERM)
+    stopped_by_watchdog = []
+
+    def watchdog():
+        stopped_by_watchdog.append(True)
+        app.running = False
+
+    term = threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM))
+    guard = threading.Timer(5.0, watchdog)
+    term.start()
+    guard.start()
+    try:
+        app.run()
+    finally:
+        guard.cancel()
+        signal.signal(signal.SIGTERM, previous)
+    assert not stopped_by_watchdog
