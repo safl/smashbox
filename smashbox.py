@@ -2231,13 +2231,13 @@ class Smashbox:
         self._panel_entries: list = []
 
         # ---- game mode --------------------------------------------------
-        # Three modes cycled via [g] in the supervisor panel:
+        # Four modes cycled via [g] in the supervisor panel:
         #   "smash"        — free smash (default), no target.
         #   "whack-a-mole" — a single A–Z or 0–9 target appears; hit it
         #                    to clear and reveal the next one.
         #   "counting"     — digits 1–9 (Danish convention: no 0)
         #                    appear in order; hit each one in sequence.
-        #                    Wraps from 9 back to 1 with extra fanfare.
+        #                    After 9 comes a fanfare, then 0 starts over.
         #   "counting-30"  — the same up to 30; a two-digit number is
         #                    typed digit by digit.
         self.game_state = "smash"
@@ -2249,20 +2249,19 @@ class Smashbox:
         self._target_next_at = 0.0
         self._target_shake_until = 0.0     # gentle "no" shake on wrong input
         self.game_hits = 0
-        # Counting mode state — position in the 1..9 sequence. When
-        # the player completes the row (hits 9) we leave this at 10 as
-        # a "row complete, celebrating" sentinel; _tick_target resets
-        # it to 1 once the wrap fanfare window elapses.
+        # Counting games' state — the next number to hit. One past the
+        # game's COUNT_TO is the "row complete, awaiting 0" sentinel;
+        # pressing 0 resets it to 1 (see _handle_game_keypress).
         self._count_pos = 1
         # Digits typed so far toward a two-digit count target.
         self._number_typed = ""
         # Lazy-built textures for the bottom progress strip: keys are
         # (number, hit, end) → (Texture, w, h).
         self._count_row_textures: dict = {}
-        # Big-celebration fanfare schedule (counting wrap from 9→1):
+        # Big-celebration fanfare schedule (a counting game completed):
         # bursts and sounds queued at absolute timestamps and drained
-        # by _tick_target so the fanfare unfolds over ~2.5 s instead
-        # of detonating all at once.
+        # by _tick_target so the fanfare unfolds over COUNT_FANFARE_SECS
+        # instead of detonating all at once.
         self._count_fanfare_bursts: list = []
         self._count_fanfare_sounds: list = []
         # Mode banner cache (visible-mode label at top of screen).
@@ -2829,8 +2828,8 @@ class Smashbox:
     def _handle_game_keypress(self, event):
         """Run the celebration for a matched target press: triple burst
         around the centre, chime, hit counter, the matching keyed sound
-        (animal / instrument / count word — if any), and (for counting
-        mode) advance the 1..9 counter.
+        (animal / instrument / count word — if any), and (for the
+        counting games) advance the counter.
 
         Caller (handle_event) is responsible for filtering — this is
         only invoked once it has confirmed the press matches the target

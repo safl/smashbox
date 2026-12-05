@@ -6,6 +6,7 @@
 and its software renderer, which need neither a display nor GL."""
 
 import gc
+import time
 
 import pygame
 import pytest
@@ -108,3 +109,64 @@ def test_game_cycle(app):
         app.toggle_game_mode()
         seen.append(app.game_state)
     assert seen == [*smashbox.Smashbox.GAME_STATES, "smash"]
+
+
+def test_input_waits_out_the_celebrations(app):
+    play(app, "counting-30")
+    type_keys(app, "1")
+    type_keys(app, "".join(str(n) for n in range(2, 30)))
+    assert app._count_pos == 30
+    app.handle_event(pygame.event.Event(
+        pygame.KEYDOWN, key=pygame.K_3, unicode="3", mod=0, scancode=0))
+    # Still inside the 0.40 s after hitting 29: the press is not taken.
+    assert app._number_typed == "" and app._count_pos == 30
+    type_keys(app, "30")
+    assert app._count_pos == 31 and app.target[1] == "0"
+    # Hitting 30 queues the fanfare and holds input for its length.
+    assert app._count_fanfare_bursts and app._count_fanfare_sounds
+    wait = app._target_next_at - time.monotonic()
+    assert app.COUNT_FANFARE_SECS - 1 < wait <= app.COUNT_FANFARE_SECS
+    app.handle_event(pygame.event.Event(
+        pygame.KEYDOWN, key=pygame.K_0, unicode="0", mod=0, scancode=0))
+    assert app._count_pos == 31
+
+
+def test_zero_is_a_wrong_key_during_the_count(app):
+    play(app, "counting-30")
+    type_keys(app, "0")
+    assert app._count_pos == 1
+    type_keys(app, "123456789")
+    type_keys(app, "0")  # 10 starts with 1
+    assert app._count_pos == 10 and app._number_typed == ""
+
+
+def test_switching_game_drops_a_half_typed_number(app):
+    play(app, "counting-30")
+    type_keys(app, "1234567891")
+    assert app._number_typed == "1"
+    app.toggle_game_mode()
+    assert app.game_state == "whack-a-mole" and app._number_typed == ""
+    play(app, "counting-30")
+    assert app._count_pos == 1 and app.target[1] == "1"
+
+
+def test_papirus_presses_reach_the_app(app, monkeypatch):
+    class Panel:
+        shown = None
+
+        def show(self, *state):
+            self.shown = state
+
+    volumes = []
+    monkeypatch.setattr(smashbox, "set_jack_volume", volumes.append)
+    app.papirus = Panel()
+    theme = app.theme_idx
+    for name in ("game", "theme", "vol+", "vol-", "vol-", "vol+"):
+        app.papirus_presses.put(name)
+    app.handle_papirus()
+    assert app.game_state == "counting" and app.theme_idx != theme
+    # vol+ at the cap sets nothing.
+    top, step = smashbox.VOLUME_MAX_DB, smashbox.VOLUME_STEP_DB
+    assert volumes == [top - step, top - 2 * step, top - step]
+    assert app.papirus.shown == (
+        "counting", smashbox.THEME_ORDER[app.theme_idx], top - step)

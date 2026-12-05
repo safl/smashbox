@@ -20,7 +20,7 @@ The hardware is a Pi 4, a small HDMI monitor, a USB keyboard and a USB-powered s
 ## Commands
 
 ```
-make venv             # create .venv with pygame, numpy, ruff, pytest (PY=python3.13 if the host python has no pygame wheel)
+make venv             # create .venv with pygame, numpy, gpiozero, ruff, pytest (PY=python3.13 if the host python has no pygame wheel)
 make run              # windowed (SMASHBOX_WINDOWED=1) — preferred under WSLg
 make run-fullscreen   # fullscreen
 make lint             # ruff (config in pyproject.toml)
@@ -32,7 +32,7 @@ make clean / clean-image / distclean
 
 `make image` is `cijoe tasks/build.yaml --monitor -c configs/rpi.toml`. The variant is parametric (`VARIANT=rpi` by default) so a second target could be added later by dropping a new `configs/<name>.toml`.
 
-`tests/` only covers module-level data: clip-art indices, `_KEY_CYCLES_TABLE` against the files in `assets/sounds/` (every sample is bound, shipped, attributed, and has a synth fallback). `Smashbox()` itself cannot be constructed headless because `Renderer` needs a real render driver, so input handling and the game modes are exercised by running the app. `.github/workflows/ci.yml` runs `make lint test` on pushes and PRs.
+`tests/test_smashbox.py` covers module-level data, clip-art indices and `_KEY_CYCLES_TABLE` against the files in `assets/sounds/` (every sample is bound, shipped, attributed, and has a synth fallback), and the PaPiRus panel. `tests/test_games.py` constructs `Smashbox()` on SDL's `offscreen` driver and software renderer and plays the game modes through `handle_event`. `tests/test_build_script.py` covers the image script and `rootfs/`. The smash mode's input handling and the drawing are exercised by running the app. `.github/workflows/ci.yml` runs `make lint test` on pushes and PRs.
 
 Runtime env vars the app honors: `SMASHBOX_WINDOWED`, `SMASHBOX_LOGICAL_HEIGHT` (defaults to 1080 — caps render res and GPU-scales above that), `SMASHBOX_AUDIO_DEVICE` (force a device name), `SMASHBOX_AUDIO_BUFFER` (default 256 samples), `SMASHBOX_SOUNDS_DIR` (sample root override). When no `DISPLAY`/`WAYLAND_DISPLAY` is present the app sets `SDL_VIDEODRIVER=kmsdrm`. On a Pi (detected via `/proc/device-tree/model`) it also sets `SDL_AUDIODRIVER=alsa` so SDL skips the pulse/pipewire probes.
 
