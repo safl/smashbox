@@ -7,6 +7,9 @@
 # easy.
 
 if [ -z "${DISPLAY:-}" ] && [ "$(tty)" = "/dev/tty1" ]; then
+    # Ctrl+C would abandon this profile, the exit below included, and
+    # leave a prompt.
+    trap '' INT
     # Run startx (NOT exec) so when the app exits we can show the tail
     # of the log on screen before getty respawns us. Otherwise the loop
     # is invisible and looks like a boot failure.
@@ -30,4 +33,7 @@ if [ -z "${DISPLAY:-}" ] && [ "$(tty)" = "/dev/tty1" ]; then
     echo
     echo "==== Sleeping 60s before getty respawns (Ctrl+Alt+F2 for rescue tty). ===="
     sleep 60
+    # getty respawns only when this login shell exits; without the exit
+    # the profile returns and tty1 is left at a bash prompt.
+    exit
 fi

@@ -256,10 +256,14 @@ def _customize(
                 pi_password, wifi_country, app_version,
             )
         finally:
-            _run_sudo(["umount", str(boot_mnt)])
-            _run_sudo(["umount", str(mnt)])
+            unmounted = [_run_sudo(["umount", str(m)]) == 0 for m in (boot_mnt, mnt)]
             with contextlib.suppress(OSError):
                 mnt.rmdir()
+        if not all(unmounted):
+            # losetup --detach is lazy, so the build would go on to
+            # compress an image whose filesystems are still mounted.
+            log.error(f"umount failed under {mnt}; the image is not clean")
+            return rc or errno.EBUSY
         return rc
     finally:
         _run_sudo(["losetup", "--detach", loop])

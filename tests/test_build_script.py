@@ -9,9 +9,13 @@ here, so a stub stands in for it.
 """
 
 import importlib.util
+import os
+import pty
+import select
 import struct
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -160,3 +164,87 @@ def test_x_adds_no_gpu_screens():
     conf = (ROOTFS / "etc/X11/xorg.conf.d/10-smashbox-no-gpu-screens.conf").read_text(
         encoding="utf-8")
     assert 'Option "AutoAddGPU" "false"' in conf
+
+
+PROFILE = ROOTFS / "home/smashbox/.bash_profile"
+
+
+def _fake_kiosk_commands(tmp_path, sleep="exit 0"):
+    """Stand-ins for what .bash_profile runs on tty1; returns the
+    environment to run it in."""
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    for name, body in (("tty", "echo /dev/tty1"), ("startx", "exit 3"),
+                       ("sleep", sleep), ("clear", "exit 0")):
+        (fake / name).write_text(f"#!/bin/sh\n{body}\n")
+        (fake / name).chmod(0o755)
+    return fake, {"PATH": f"{fake}:/usr/bin:/bin", "HOME": str(tmp_path), "TERM": "dumb"}
+
+
+def test_kiosk_shell_exits_when_the_app_does(tmp_path):
+    # getty respawns, and autologin restarts the app, only once the login
+    # shell on tty1 exits. A profile that returns leaves a bash prompt.
+    fake, env = _fake_kiosk_commands(tmp_path)
+    profile = PROFILE
+    done = subprocess.run(
+        ["bash", "-c", f". {profile}; echo STILL-A-SHELL"],
+        env=env, capture_output=True, text=True, timeout=30)
+    assert "smashbox exited (rc=3)" in done.stdout
+    assert "STILL-A-SHELL" not in done.stdout
+    # Any other terminal gets its shell.
+    (fake / "tty").write_text("#!/bin/sh\necho /dev/tty2\n")
+    done = subprocess.run(
+        ["bash", "-c", f". {profile}; echo STILL-A-SHELL"],
+        env=env, capture_output=True, text=True, timeout=30)
+    assert done.stdout == "STILL-A-SHELL\n"
+
+
+def test_ctrl_c_on_the_exit_screen_leaves_no_prompt(tmp_path):
+    # In an interactive bash, Ctrl+C during the profile's sleep abandons
+    # the profile, the exit at its end included.
+    _fake, env = _fake_kiosk_commands(tmp_path, sleep="exec /bin/sleep 2")
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execve("/usr/bin/env", ["env", "bash", "--noprofile", "--rcfile",
+                                   str(PROFILE), "-i"], env)
+    out = b""
+
+    def read_until(marker, seconds):
+        nonlocal out
+        end = time.monotonic() + seconds
+        while marker not in out and time.monotonic() < end:
+            if select.select([fd], [], [], 0.1)[0]:
+                try:
+                    chunk = os.read(fd, 4096)
+                except OSError:  # the shell exited
+                    return
+                if not chunk:
+                    return
+                out += chunk
+
+    try:
+        read_until(b"Sleeping 60s", 10)
+        assert b"Sleeping 60s" in out
+        try:
+            os.write(fd, b"\x03")
+            time.sleep(0.3)
+            os.write(fd, b"echo STILL-$((1+1))-SHELL\n")
+        except OSError:
+            pass
+        read_until(b"STILL-2-SHELL", 5)
+    finally:
+        os.close(fd)
+        os.waitpid(pid, 0)
+    assert b"STILL-2-SHELL" not in out
+
+
+def test_a_failed_unmount_fails_the_build(script, monkeypatch, tmp_path):
+    # An image still mounted when it is compressed is not a clean filesystem.
+    def run_sudo(cmd):
+        return 1 if cmd[0] == "umount" else 0
+
+    monkeypatch.setattr(script, "_run_sudo", run_sudo)
+    monkeypatch.setattr(script, "_losetup_attach", lambda raw: (0, "/dev/loop99"))
+    monkeypatch.setattr(script, "_stage_and_chroot", lambda *a: 0)
+    assert script._customize(tmp_path / "raw.img", tmp_path, tmp_path / "app.py",
+                             tmp_path, "pw", "DK", "0") != 0
