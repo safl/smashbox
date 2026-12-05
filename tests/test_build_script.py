@@ -248,3 +248,12 @@ def test_a_failed_unmount_fails_the_build(script, monkeypatch, tmp_path):
     monkeypatch.setattr(script, "_stage_and_chroot", lambda *a: 0)
     assert script._customize(tmp_path / "raw.img", tmp_path, tmp_path / "app.py",
                              tmp_path, "pw", "DK", "0") != 0
+
+
+def test_rootfs_scripts_are_executable():
+    # The build copies rootfs/ with its modes, and startx, systemd and the
+    # profile execute these files directly.
+    scripts = [p for p in ROOTFS.rglob("*") if p.is_file() and p.read_bytes().startswith(b"#!")]
+    assert scripts
+    for path in scripts:
+        assert path.stat().st_mode & 0o111 == 0o111, path
