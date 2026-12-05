@@ -18,9 +18,12 @@ def test_count_press():
     assert smashbox.count_press("12", "", "1") == "1"
     assert smashbox.count_press("12", "1", "2") == "12"
     assert smashbox.count_press("12", "", "2") is None
-    assert smashbox.count_press("12", "1", "1") is None
+    assert smashbox.count_press("12", "1", "3") is None
     assert smashbox.count_press("7", "", "7") == "7"
-    assert smashbox.count_press("7", "7", "7") is None
+    # A repeated first digit starts the number over instead of failing it.
+    assert smashbox.count_press("10", "1", "1") == "1"
+    assert smashbox.count_press("11", "1", "1") == "11"
+    assert smashbox.count_press("21", "2", "3") is None
 
 
 @pytest.mark.parametrize("end, rows", [(9, 1), (30, 3)])
@@ -85,7 +88,9 @@ def test_counting_to_30(app):
     app.draw()  # the half-typed number renders
     type_keys(app, "3")  # wrong second digit starts the number over
     assert app._number_typed == "" and app._count_pos == 12
-    type_keys(app, "".join(str(n) for n in range(12, 31)))
+    type_keys(app, "112")  # a double-tapped first digit still counts
+    assert app._count_pos == 13
+    type_keys(app, "".join(str(n) for n in range(13, 31)))
     assert app._count_pos == 31 and app.target[1] == "0"
     app.draw()
     assert app._banner_text == "COUNTING  ·  30/30"

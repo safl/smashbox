@@ -1568,9 +1568,13 @@ COUNT_ROW_LEN = 10
 def count_press(number: str, typed: str, char: str) -> str | None:
     """The digits typed toward ``number`` once ``char`` is pressed, or
     None when ``char`` is not the next digit. A number is typed digit by
-    digit, so 12 takes a 1 and then a 2."""
+    digit, so 12 takes a 1 and then a 2. A key that does not continue the
+    number but is its first digit starts the number over from that key, so
+    1, 1, 0 counts as 10 while 1, 1 counts as 11."""
     if len(typed) < len(number) and char == number[len(typed)]:
         return typed + char
+    if char == number[0]:
+        return char
     return None
 
 
@@ -2839,7 +2843,7 @@ class Smashbox:
         # (cheap; never trips in practice).
         assert self.target is not None
         if self.target[0] == "number":
-            typed = self._number_typed + event.unicode
+            typed = count_press(self.target[1], self._number_typed, event.unicode)
             if typed != self.target[1]:
                 # The first digit of a two-digit number: its own sound,
                 # and the number waits for the next digit.
