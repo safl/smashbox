@@ -23,7 +23,7 @@ help:
 	@echo "Smashbox v$(VERSION) — a toddler keyboard smash toy"
 	@echo
 	@echo "Dev:"
-	@echo "  make venv             Create $(VENV) with pygame, numpy, ruff, pytest"
+	@echo "  make venv             Create $(VENV) with pygame, numpy, gpiozero, ruff, pytest"
 	@echo "  make run              Run the app locally (windowed — easy to see in WSLg)"
 	@echo "  make run-fullscreen   Same, but fullscreen"
 	@echo "  make lint             Run ruff over the Python sources"
@@ -42,7 +42,7 @@ help:
 $(VENV):
 	$(PY) -m venv $(VENV)
 	$(PIP) install --upgrade pip
-	$(PIP) install pygame numpy ruff pytest
+	$(PIP) install pygame numpy gpiozero ruff pytest
 
 venv: $(VENV)
 

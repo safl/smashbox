@@ -16,6 +16,7 @@ Mirrors what ``image/build.sh`` used to do, just driven from cijoe:
 4. Mount root + ``boot/firmware``; bind-mount ``/proc /sys /dev``.
 5. ``cp -a rootfs/.`` over the mounted rootfs (autologin getty,
    systemd units, ``smashbox-wifi-unblock``, ``smashbox-cpu-perf``,
+   ``smashbox-papirus``, the X config,
    ``/home/smashbox/.bash_profile``, ``/opt/smashbox/start.sh``).
 6. Drop ``smashbox.py`` from the repo root into
    ``/opt/smashbox/smashbox.py``.
@@ -75,6 +76,8 @@ APT_PACKAGES = (
     "sudo",
     "python3-pygame",
     "python3-numpy",
+    "python3-gpiozero",
+    "python3-lgpio",
     "fonts-dejavu-core",
     "ca-certificates",
     "less",
@@ -478,7 +481,7 @@ def _render_install_script() -> str:
         if ! id smashbox >/dev/null 2>&1; then
             useradd --create-home --shell /bin/bash smashbox
         fi
-        for g in audio video render input tty plugdev dialout; do
+        for g in audio video render input tty plugdev dialout gpio; do
             if getent group "$g" >/dev/null; then
                 usermod -aG "$g" smashbox
             fi
@@ -529,13 +532,14 @@ def _render_install_script() -> str:
         touch /etc/cloud/cloud-init.disabled
 
         echo "[chroot] enabling getty@tty1, getty@tty2 rescue, sshd, "\
-"NetworkManager, wifi-unblock, cpu-perf"
+"NetworkManager, wifi-unblock, cpu-perf, papirus"
         systemctl enable getty@tty1.service
         systemctl enable getty@tty2.service
         systemctl enable ssh.service
         systemctl enable NetworkManager.service 2>/dev/null || true
         systemctl enable smashbox-wifi-unblock.service
         systemctl enable smashbox-cpu-perf.service
+        systemctl enable smashbox-papirus.service
 
         # Sanity check: autologin drop-in must exist with our user.
         test -f /etc/systemd/system/getty@tty1.service.d/autologin.conf

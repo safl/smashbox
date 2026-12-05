@@ -15,6 +15,10 @@ Inside the supervisor panel:
     [t] cycle theme, [m] mute/unmute, [f] toggle fullscreen,
     [g] cycle mode (smash → whack-a-mole → counting),
     [r] reset counter, [q] quit, [esc] resume.
+
+With a PaPiRus e-ink HAT fitted, its buttons cycle the game and the theme
+and turn the volume down and up, and its panel shows the game, theme,
+volume and IP address; see PAPIRUS_BUTTONS.
 """
 
 from __future__ import annotations
@@ -37,8 +41,12 @@ if any(a in ("--version", "-V") for a in sys.argv[1:]):
 
 import math
 import os
+import queue
 import random
+import socket
+import subprocess
 import time
+from pathlib import Path
 
 # Prefer the KMS/DRM video driver when no display server is present (the
 # Raspberry Pi kiosk case). Fall back to whatever pygame picks otherwise.
@@ -66,6 +74,11 @@ try:
     from pygame._sdl2.audio import get_audio_device_names  # noqa: E402
 except ImportError:
     get_audio_device_names = None  # type: ignore[assignment]
+
+try:
+    import gpiozero  # noqa: E402
+except ImportError:
+    gpiozero = None  # type: ignore[assignment]
 
 
 # ---------------------------------------------------------------------------
@@ -1543,6 +1556,212 @@ class FloatingSprite:
 
 
 # ---------------------------------------------------------------------------
+# PaPiRus e-ink HAT
+# ---------------------------------------------------------------------------
+
+# The Pi Supply PaPiRus ePaper HAT with the 2.7" panel, as the grown-up's
+# controls. Its four buttons sit along the panel's top edge (y = 0); each
+# entry is the button's BCM pin and the x of its centre on the panel,
+# measured on a test board.
+PAPIRUS_BUTTONS = {
+    "game": (16, 27),
+    "theme": (26, 78),
+    "vol-": (20, 128),
+    "vol+": (21, 178),
+}
+PAPIRUS_LABELS = {"game": "Game", "theme": "Theme", "vol-": "Vol -", "vol+": "Vol +"}
+PAPIRUS_TITLES = {"smash": "Smash", "counting": "Counting", "whack-a-mole": "Whack-a-mole"}
+PAPIRUS_PRODUCT = "PaPiRus ePaper HAT"
+PAPIRUS_FB_NAME = "repaperdrmfb"
+PAPIRUS_CELL = (46, 34)
+HAT_DIR = Path("/proc/device-tree/hat")
+GRAPHICS_DIR = Path("/sys/class/graphics")
+_INVERT = bytes(range(255, -1, -1))
+
+# The jack's PCM level. start.sh sets VOLUME_MAX_DB at every start, and the
+# volume buttons stay below it, so a toddler cannot make the box louder.
+VOLUME_MAX_DB = -10
+VOLUME_MIN_DB = -40
+VOLUME_STEP_DB = 3
+IP_SECONDS = 10.0
+
+
+def step_volume(db: int, steps: int) -> int:
+    """``db`` moved by ``steps`` volume steps, within the allowed range."""
+    return max(VOLUME_MIN_DB, min(VOLUME_MAX_DB, db + steps * VOLUME_STEP_DB))
+
+
+def set_jack_volume(db: int):
+    """Set the 3.5 mm jack's PCM level, as start.sh does."""
+    try:
+        subprocess.run(["amixer", "-q", "-c", "Headphones", "sset", "PCM", f"{db}dB"],
+                       check=True, timeout=2)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"[papirus] amixer: {e}", flush=True)
+
+
+def ip_address() -> str:
+    """The address of the interface the default route uses; connecting a
+    UDP socket picks the route without sending anything."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))
+            return s.getsockname()[0]
+    except OSError:
+        return "no network"
+
+
+def papirus_hat_present(hat_dir: Path | None = None) -> bool:
+    """Whether the HAT EEPROM, as the firmware reads it, names a PaPiRus."""
+    try:
+        product = ((hat_dir or HAT_DIR) / "product").read_bytes()
+    except OSError:
+        return False
+    return product.rstrip(b"\0").decode(errors="replace").startswith(PAPIRUS_PRODUCT)
+
+
+def _papirus_font(size: int):
+    return pygame.font.SysFont("freesansbold,dejavusans,sans", size, bold=True)
+
+
+def papirus_frame(game_state: str, theme: str, volume_db: int, ip: str,
+                  size: tuple[int, int]):
+    """The panel's picture as a black-and-white pygame Surface: a label
+    under each button, then the game, the theme, a volume bar and the IP
+    address."""
+    w, h = size
+    black, white = (0, 0, 0), (255, 255, 255)
+    surf = pygame.Surface(size)
+    surf.fill(white)
+    cw, ch = PAPIRUS_CELL
+    small = _papirus_font(13)
+    for name, (_pin, x) in PAPIRUS_BUTTONS.items():
+        pygame.draw.rect(surf, black, (x - cw // 2, 2, cw, ch), 1)
+        label = small.render(PAPIRUS_LABELS[name], False, black)
+        surf.blit(label, label.get_rect(center=(x, 2 + ch // 2)))
+    top = ch + 6
+    pygame.draw.line(surf, black, (0, top), (w, top))
+    title = _papirus_font(28).render(PAPIRUS_TITLES.get(game_state, game_state), False, black)
+    surf.blit(title, title.get_rect(center=(w // 2, top + 22)))
+    sub = small.render(f"Theme: {theme}", False, black)
+    surf.blit(sub, sub.get_rect(center=(w // 2, top + 50)))
+    levels = (VOLUME_MAX_DB - VOLUME_MIN_DB) // VOLUME_STEP_DB
+    level = (volume_db - VOLUME_MIN_DB) // VOLUME_STEP_DB
+    label = small.render("Vol", False, black)
+    surf.blit(label, label.get_rect(midleft=(8, top + 78)))
+    seg = (w - 56) // levels
+    for i in range(levels):
+        rect = (44 + i * seg, top + 70, seg - 3, 16)
+        pygame.draw.rect(surf, black, rect, 0 if i < level else 1)
+    addr = small.render(ip, False, black)
+    surf.blit(addr, addr.get_rect(center=(w // 2, h - 12)))
+    return surf
+
+
+def framebuffer_bytes(surf, stride: int) -> bytes:
+    """``surf`` as XRGB8888 rows of ``stride`` bytes. The picture is black
+    and white, so the channel order does not matter. The repaper driver
+    shows XRGB white as black on the PaPiRus 2.7" panel, so the picture is
+    inverted to show as drawn."""
+    w, h = surf.get_size()
+    row = w * 4
+    data = pygame.image.tobytes(surf, "RGBX").translate(_INVERT)
+    if stride == row:
+        return data
+    pad = bytes(stride - row)
+    return b"".join(data[y * row:(y + 1) * row] + pad for y in range(h))
+
+
+class PapirusPanel:
+    """The PaPiRus HAT's buttons and e-ink panel. Presses arrive on
+    gpiozero's threads and are queued for the main loop. The panel is the
+    framebuffer of the kernel's repaper driver, which smashbox-papirus.service
+    loads at boot; one that appears after start is found within
+    RETRY_SECONDS."""
+
+    RETRY_SECONDS = 5.0
+
+    def __init__(self, presses: queue.Queue, graphics_dir: Path | None = None,
+                 dev_dir: Path = Path("/dev")):
+        self.presses = presses
+        self.graphics_dir = graphics_dir or GRAPHICS_DIR
+        self.dev_dir = dev_dir
+        self.fb: Path | None = None
+        self.stride = 0
+        self.size = (0, 0)
+        self._buttons: list = []
+        self._shown: tuple | None = None
+        self._tried_at = 0.0
+        self._ip, self._ip_at = "", -IP_SECONDS
+        self.buttons_status = "ok"
+        try:
+            for name, (pin, _x) in PAPIRUS_BUTTONS.items():
+                # The HAT pulls the button lines up and a press pulls them
+                # low. On the test board presses did not register with the
+                # Pi's pull-up enabled and did with its pull-down, so the
+                # device is active-high and a press is a deactivation.
+                button = gpiozero.DigitalInputDevice(pin, pull_up=False, bounce_time=0.05)
+                button.when_deactivated = lambda name=name: self.presses.put(name)
+                self._buttons.append(button)
+        except Exception as e:  # no GPIO on this machine, or a pin is taken
+            self._close_buttons()
+            self.buttons_status = f"buttons unavailable ({type(e).__name__}: {e})"
+        self._find_display()
+
+    @property
+    def status(self) -> str:
+        display = f"{self.size[0]}x{self.size[1]}" if self.fb else "no display"
+        return f"{display}, {self.buttons_status}"
+
+    def _find_display(self):
+        self._tried_at = time.monotonic()
+        for d in sorted(self.graphics_dir.glob("fb*")):
+            try:
+                if (d / "name").read_text().strip() != PAPIRUS_FB_NAME:
+                    continue
+                self.stride = int((d / "stride").read_text())
+                w, h = (d / "virtual_size").read_text().strip().split(",")
+            except (OSError, ValueError):
+                continue
+            self.size = (int(w), int(h))
+            self.fb = self.dev_dir / d.name
+            self._shown = None
+            print(f"[papirus] {self.fb} {self.size[0]}x{self.size[1]}", flush=True)
+            return
+
+    def show(self, game_state: str, theme: str, volume_db: int):
+        if self.fb is None:
+            if time.monotonic() - self._tried_at >= self.RETRY_SECONDS:
+                self._find_display()
+            if self.fb is None:
+                return
+        now = time.monotonic()
+        if now - self._ip_at >= IP_SECONDS:
+            self._ip, self._ip_at = ip_address(), now
+        want = (game_state, theme, volume_db, self._ip)
+        if want == self._shown:
+            return
+        frame = papirus_frame(game_state, theme, volume_db, self._ip, self.size)
+        try:
+            with open(self.fb, "wb") as f:
+                f.write(framebuffer_bytes(frame, self.stride))
+        except OSError as e:
+            print(f"[papirus] {self.fb}: {e}", flush=True)
+            self.fb = None
+            return
+        self._shown = want
+
+    def _close_buttons(self):
+        for button in self._buttons:
+            button.close()
+        self._buttons.clear()
+
+    def close(self):
+        # The e-ink panel keeps its picture without power.
+        self._close_buttons()
+
+
+# ---------------------------------------------------------------------------
 # Main app
 # ---------------------------------------------------------------------------
 
@@ -2116,6 +2335,13 @@ class Smashbox:
         # against phantom KEYDOWN events emitted at X startup or a wedged
         # key on a USB keyboard plugged into the Pi during boot.
         self.gate_grace_until = time.monotonic() + 5.0
+
+        self.papirus_presses: queue.Queue[str] = queue.Queue()
+        self.volume_db = VOLUME_MAX_DB
+        self.papirus = None
+        if papirus_hat_present():
+            self.papirus = PapirusPanel(self.papirus_presses)
+            print(f"[init] PaPiRus HAT: {self.papirus.status}", flush=True)
 
     # ------------------------------------------------------------------ theme
 
@@ -2714,6 +2940,7 @@ class Smashbox:
                     # Ignore — only the supervisor gate can actually quit.
                     continue
                 self.handle_event(event)
+            self.handle_papirus()
 
             self._tick_corner_hold()
             self.spawn_ambient(dt)
@@ -2750,7 +2977,29 @@ class Smashbox:
             self.draw()
             self.renderer.present()
 
+        if self.papirus is not None:
+            self.papirus.close()
         pygame.quit()
+
+    def handle_papirus(self):
+        if self.papirus is None:
+            return
+        while True:
+            try:
+                name = self.papirus_presses.get_nowait()
+            except queue.Empty:
+                break
+            print(f"[papirus] {name}", flush=True)
+            if name == "game":
+                self.toggle_game_mode()
+            elif name == "theme":
+                self.cycle_theme()
+            else:
+                volume_db = step_volume(self.volume_db, 1 if name == "vol+" else -1)
+                if volume_db != self.volume_db:
+                    self.volume_db = volume_db
+                    set_jack_volume(volume_db)
+        self.papirus.show(self.game_state, THEME_ORDER[self.theme_idx], self.volume_db)
 
     def _tick_corner_hold(self):
         if self.corner_held_since is None:

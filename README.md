@@ -27,6 +27,19 @@ flaky, so the jack is the only sound output. The jack is held at -10 dB, which
 leaves the speaker's knob room to adjust and limits how loud a toddler can
 turn it.
 
+## PaPiRus e-ink HAT
+
+A Pi Supply PaPiRus ePaper HAT with the 2.7" panel gives a parent the
+common controls without the supervisor panel. With the box turned so that
+the HAT's four buttons are on top, they are, left to right, the next game,
+the next theme, volume down and volume up, and the e-ink panel shows the
+game, the theme, the volume and the box's IP address. The volume moves in
+3 dB steps from -40 dB up to the -10 dB that `start.sh` sets, so it cannot
+go louder than the cap. A redraw takes a few seconds. The image loads the HAT's overlay, `papirus` with
+`panel=e2271cs021`, only when the HAT's EEPROM names a PaPiRus, from
+`smashbox-papirus.service`. The pins and the buttons' positions on the panel
+are set in `PAPIRUS_BUTTONS` in `smashbox.py`.
+
 ## Running it on a desktop
 
 ```

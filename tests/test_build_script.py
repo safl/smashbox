@@ -120,3 +120,43 @@ def test_pi_user_gets_a_login_shell(script):
     branch_end = install.index("fi\n", created)
     assert install.index("usermod --shell /bin/bash pi\n") > branch_end
     assert "rm -f /etc/ssh/sshd_config.d/rename_user.conf\n" in install
+
+
+ROOTFS = SCRIPT.parent.parent / "rootfs"
+
+
+def test_papirus_overlay_is_loaded_by_a_service(script):
+    install = script._render_install_script()
+    assert "systemctl enable smashbox-papirus.service" in install
+    assert "dialout gpio; do" in install
+    assert {"python3-gpiozero", "python3-lgpio"} <= set(script.APT_PACKAGES)
+    unit = (ROOTFS / "etc/systemd/system/smashbox-papirus.service").read_text(encoding="utf-8")
+    assert "ExecStart=/usr/local/sbin/smashbox-papirus start" in unit
+    assert "ExecStop=/usr/local/sbin/smashbox-papirus stop" in unit
+    # plymouthd must not see the e-ink panel.
+    assert "After=plymouth-quit-wait.service" in unit
+    for splash in ("reboot", "poweroff", "halt", "kexec"):
+        assert f"plymouth-{splash}.service" in unit
+    loader = ROOTFS / "usr/local/sbin/smashbox-papirus"
+    assert loader.stat().st_mode & 0o111 == 0o111
+    text = loader.read_text(encoding="utf-8")
+    assert 'dtoverlay papirus panel="$PANEL"' in text and "PANEL=e2271cs021" in text
+    assert "papirus" not in (ROOTFS / "boot/firmware/smashbox.txt").read_text(encoding="utf-8")
+
+
+def test_papirus_loader_matches_the_app():
+    import smashbox
+    text = (ROOTFS / "usr/local/sbin/smashbox-papirus").read_text(encoding="utf-8")
+    assert f"FB_NAME={smashbox.PAPIRUS_FB_NAME}" in text
+    assert f"'^{smashbox.PAPIRUS_PRODUCT}'" in text
+
+
+def test_papirus_framebuffer_is_accessible_to_video():
+    rule = (ROOTFS / "etc/udev/rules.d/70-smashbox-papirus.rules").read_text(encoding="utf-8")
+    assert 'ATTR{name}=="repaperdrmfb", GROUP="video", MODE="0660"' in rule
+
+
+def test_x_adds_no_gpu_screens():
+    conf = (ROOTFS / "etc/X11/xorg.conf.d/10-smashbox-no-gpu-screens.conf").read_text(
+        encoding="utf-8")
+    assert 'Option "AutoAddGPU" "false"' in conf
