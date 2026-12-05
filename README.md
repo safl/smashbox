@@ -9,7 +9,8 @@ SPDX-License-Identifier: BSD-3-Clause
 A fullscreen keyboard smash toy for toddlers. Any key, click or touch makes
 something colourful happen. Animal and instrument keys follow their Danish
 first letter, so K is kat, ko and klaver, and F is fugl, fløjte, frø and får.
-Two simple games, whack-a-mole and counting 1 to 9, sit alongside free play.
+Three simple games, counting 1 to 9, counting 1 to 30 and whack-a-mole, sit
+alongside free play.
 
 The repository also builds a Raspberry Pi OS image that boots straight into
 the app, so the Pi becomes a dedicated toy rather than a computer. Nothing is

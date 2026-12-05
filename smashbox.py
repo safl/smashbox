@@ -13,7 +13,7 @@ Supervisor gate to exit:
     * type the cheat code "iddqd".
 Inside the supervisor panel:
     [t] cycle theme, [m] mute/unmute, [f] toggle fullscreen,
-    [g] cycle mode (smash → whack-a-mole → counting),
+    [g] cycle mode (smash → counting → counting to 30 → whack-a-mole),
     [r] reset counter, [q] quit, [esc] resume.
 
 With a PaPiRus e-ink HAT fitted, its buttons cycle the game and the theme
@@ -1556,6 +1556,43 @@ class FloatingSprite:
 
 
 # ---------------------------------------------------------------------------
+# Counting games
+# ---------------------------------------------------------------------------
+
+# The counting games and the number each counts to. Danish convention: the
+# count starts at 1. After the last number, "0" resets the row.
+COUNT_TO = {"counting": 9, "counting-30": 30}
+COUNT_ROW_LEN = 10
+
+
+def count_press(number: str, typed: str, char: str) -> str | None:
+    """The digits typed toward ``number`` once ``char`` is pressed, or
+    None when ``char`` is not the next digit. A number is typed digit by
+    digit, so 12 takes a 1 and then a 2."""
+    if len(typed) < len(number) and char == number[len(typed)]:
+        return typed + char
+    return None
+
+
+def count_row_layout(end: int, w: int, h: int) -> list[tuple[int, int, int]]:
+    """Centre ``(n, x, y)`` of each number in the progress strip at the
+    bottom of the screen: one row for 1..9, rows of COUNT_ROW_LEN for
+    longer counts, the last row nearest the bottom edge."""
+    per_row = end if end <= COUNT_ROW_LEN else COUNT_ROW_LEN
+    rows = (end + per_row - 1) // per_row
+    band_left, band_w = w * 0.10, w * 0.80
+    cell_w = band_w / per_row
+    row_h = h * 0.08
+    bottom = h * 0.90 if rows > 1 else h * 0.86
+    cells = []
+    for n in range(1, end + 1):
+        row, col = divmod(n - 1, per_row)
+        y = bottom - (rows - 1 - row) * row_h
+        cells.append((n, int(band_left + cell_w * (col + 0.5)), int(y)))
+    return cells
+
+
+# ---------------------------------------------------------------------------
 # PaPiRus e-ink HAT
 # ---------------------------------------------------------------------------
 
@@ -1570,7 +1607,8 @@ PAPIRUS_BUTTONS = {
     "vol+": (21, 178),
 }
 PAPIRUS_LABELS = {"game": "Game", "theme": "Theme", "vol-": "Vol -", "vol+": "Vol +"}
-PAPIRUS_TITLES = {"smash": "Smash", "counting": "Counting", "whack-a-mole": "Whack-a-mole"}
+PAPIRUS_TITLES = {"smash": "Smash", "counting": "Counting", "counting-30": "Counting to 30",
+                  "whack-a-mole": "Whack-a-mole"}
 PAPIRUS_PRODUCT = "PaPiRus ePaper HAT"
 PAPIRUS_FB_NAME = "repaperdrmfb"
 PAPIRUS_CELL = (46, 34)
@@ -2112,6 +2150,9 @@ class Smashbox:
         # read clearly at arm's length on the kiosk panel.
         self.font_count_row = pygame.font.SysFont(
             "freesansbold,dejavusans,sans", int(self.size[1] * 0.10), bold=True)
+        # Counting to 30 shows three rows of ten, so smaller.
+        self.font_count_grid = pygame.font.SysFont(
+            "freesansbold,dejavusans,sans", int(self.size[1] * 0.065), bold=True)
 
         self.theme_idx = 0
         # Plain attribute (not a property) so hot-path reads in burst()
@@ -2197,6 +2238,8 @@ class Smashbox:
         #   "counting"     — digits 1–9 (Danish convention: no 0)
         #                    appear in order; hit each one in sequence.
         #                    Wraps from 9 back to 1 with extra fanfare.
+        #   "counting-30"  — the same up to 30; a two-digit number is
+        #                    typed digit by digit.
         self.game_state = "smash"
         self.target = None                  # tuple describing the target
         self._target_text_cache_key = None
@@ -2211,8 +2254,10 @@ class Smashbox:
         # a "row complete, celebrating" sentinel; _tick_target resets
         # it to 1 once the wrap fanfare window elapses.
         self._count_pos = 1
-        # Lazy-built textures for the bottom row digit strip: keys are
-        # (digit, hit) → (Texture, w, h). 18 entries total once built.
+        # Digits typed so far toward a two-digit count target.
+        self._number_typed = ""
+        # Lazy-built textures for the bottom progress strip: keys are
+        # (number, hit, end) → (Texture, w, h).
         self._count_row_textures: dict = {}
         # Big-celebration fanfare schedule (counting wrap from 9→1):
         # bursts and sounds queued at absolute timestamps and drained
@@ -2608,6 +2653,7 @@ class Smashbox:
                     self._handle_game_keypress(event)
                     self.smashed += 1
                 else:
+                    self._number_typed = ""
                     self._trigger_nope()
                 return
 
@@ -2719,13 +2765,14 @@ class Smashbox:
             self.toggle_game_mode()
 
     # Cycle order: smash (free play) → counting (gentle, ordered)
-    # → whack-a-mole (harder, random). Counting comes first because
-    # it's the easier game-mode step up from smash — a fixed
-    # sequence the toddler can master before facing random targets.
-    GAME_STATES = ("smash", "counting", "whack-a-mole")
+    # → counting to 30 → whack-a-mole (harder, random). Counting comes
+    # first because it's the easier game-mode step up from smash — a
+    # fixed sequence the toddler can master before facing random
+    # targets.
+    GAME_STATES = ("smash", "counting", "counting-30", "whack-a-mole")
 
     def toggle_game_mode(self):
-        # Cycle smash → counting → whack-a-mole → smash.
+        # Cycle smash → counting → counting-30 → whack-a-mole → smash.
         idx = self.GAME_STATES.index(self.game_state)
         self.game_state = self.GAME_STATES[(idx + 1) % len(self.GAME_STATES)]
         self.game_hits = 0
@@ -2734,7 +2781,7 @@ class Smashbox:
         self._target_next_at = 0.0
         # Invalidate the banner cache so the next render rebuilds it.
         self._banner_text = None
-        if self.game_state == "counting":
+        if self.game_state in COUNT_TO:
             self._count_pos = 1
         if self.game_state != "smash":
             self._pick_target()
@@ -2742,17 +2789,15 @@ class Smashbox:
     GAME_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
     def _pick_target(self):
-        if self.game_state == "counting":
-            # Fixed sequence 1..9 (Danish convention: no zero in the
-            # count). Once the row is complete (_count_pos == 10), the
-            # target becomes "0" — the dedicated reset key. 0 is not
-            # part of the count sequence, so pressing it earlier in
-            # the row gets the same nope as any other wrong key.
-            if self._count_pos > 9:
-                self.target = ("digit", "0", pygame.K_0)
+        self._number_typed = ""
+        if self.game_state in COUNT_TO:
+            # Fixed sequence 1..COUNT_TO (Danish convention: no zero in
+            # the count). Once the row is complete (_count_pos past the
+            # end), the target becomes "0" — the dedicated reset key.
+            if self._count_pos > COUNT_TO[self.game_state]:
+                self.target = ("number", "0", pygame.K_0)
             else:
-                digit = str(self._count_pos)
-                self.target = ("digit", digit, pygame.K_0 + self._count_pos)
+                self.target = ("number", str(self._count_pos), None)
         else:
             # "whack-a-mole" pool = A–Z and 0–9 only. Clipart targets for
             # special keys were removed so the toddler always has a
@@ -2776,6 +2821,9 @@ class Smashbox:
             return (event.unicode or "").upper() == self.target[1]
         if kind == "digit":
             return (event.unicode or "") == self.target[1]
+        if kind == "number":
+            return count_press(self.target[1], self._number_typed,
+                               event.unicode or "") is not None
         return False
 
     def _handle_game_keypress(self, event):
@@ -2791,6 +2839,15 @@ class Smashbox:
         # not None. Asserted to document the invariant for type-checkers
         # (cheap; never trips in practice).
         assert self.target is not None
+        if self.target[0] == "number":
+            typed = self._number_typed + event.unicode
+            if typed != self.target[1]:
+                # The first digit of a two-digit number: its own sound,
+                # and the number waits for the next digit.
+                self._number_typed = typed
+                self._play_for_keydown(event)
+                return
+            self._number_typed = ""
         now = time.monotonic()
         cx, cy = self.size[0] / 2, self.size[1] / 2
         # Triple-burst celebration around the target.
@@ -2807,8 +2864,9 @@ class Smashbox:
         self._play_for_keydown(event)
         self.game_hits += 1
 
-        if self.game_state == "counting":
-            if self._count_pos > 9:
+        if self.game_state in COUNT_TO:
+            end = COUNT_TO[self.game_state]
+            if self._count_pos > end:
                 # The press that brought us here was on "0" — the reset
                 # key shown after a completed row. Start over from 1.
                 self._count_pos = 1
@@ -2817,9 +2875,9 @@ class Smashbox:
                 self._target_next_at = now + 0.40
                 return
             self._count_pos += 1
-            if self._count_pos > 9:
-                # Row complete on 9. Big fanfare; _pick_target() with
-                # count_pos == 10 sets target = "0" so once the
+            if self._count_pos > end:
+                # Row complete on the last number. Big fanfare;
+                # _pick_target() past the end sets target = "0" so once the
                 # celebration window ends the toddler sees "0" as the
                 # next thing to hit (instead of an auto-reset).
                 self._trigger_count_fanfare(now)
@@ -3036,7 +3094,7 @@ class Smashbox:
         if self.game_state != "smash":
             self._tick_target()
             self._draw_target()
-            if self.game_state == "counting":
+            if self.game_state in COUNT_TO:
                 self._draw_count_row()
 
         # The keys-smashed counter doubles as the smash-mode banner (see
@@ -3055,7 +3113,8 @@ class Smashbox:
         # row-complete window. There's no auto-reset — once the
         # fanfare ends, target stays at "0" and the toddler resets the
         # row by pressing 0 (handled in _handle_game_keypress).
-        if self.game_state != "counting" or self._count_pos <= 9:
+        if (self.game_state not in COUNT_TO
+                or self._count_pos <= COUNT_TO[self.game_state]):
             return
         now = time.monotonic()
         while (self._count_fanfare_bursts
@@ -3067,15 +3126,27 @@ class Smashbox:
             _, snd = self._count_fanfare_sounds.pop(0)
             self._play(snd)
 
-    def _ensure_target_text(self, text: str):
+    def _ensure_target_text(self, text: str, typed: str = ""):
         """Render text-based targets (letters / digits) lazily into a
-        cached Texture. The cache key includes the displayed text so a
-        new target re-renders, but a still-active target doesn't."""
-        if (self._target_text_cache_key == text
+        cached Texture, with the digits already typed toward a number in
+        the counting row's green. The cache key includes both, so a new
+        target or a typed digit re-renders, but a still-active target
+        doesn't."""
+        key = (text, typed)
+        if (self._target_text_cache_key == key
                 and self._target_text_tex is not None):
             return
-        self._target_text_cache_key = text
-        surf = self.font_big.render(text, True, (255, 255, 255))
+        self._target_text_cache_key = key
+        if typed:
+            done = self.font_big.render(typed, True, self._COUNT_ROW_GREEN)
+            rest = self.font_big.render(text[len(typed):], True, (255, 255, 255))
+            surf = pygame.Surface((done.get_width() + rest.get_width(),
+                                   max(done.get_height(), rest.get_height())),
+                                  pygame.SRCALPHA)
+            surf.blit(done, (0, 0))
+            surf.blit(rest, (done.get_width(), 0))
+        else:
+            surf = self.font_big.render(text, True, (255, 255, 255))
         self._target_text_tex = Texture.from_surface(self.renderer, surf)
         self._target_text_size = surf.get_size()
 
@@ -3097,7 +3168,7 @@ class Smashbox:
             remaining = self._target_shake_until - now
             amp = (remaining / 0.30) * (self.size[0] * 0.02)
             cx += int(amp * math.sin(now * 60.0))
-        self._ensure_target_text(self.target[1])
+        self._ensure_target_text(self.target[1], self._number_typed)
         tex = self._target_text_tex
         w, h = self._target_text_size
         if tex is None:
@@ -3117,42 +3188,35 @@ class Smashbox:
     _COUNT_ROW_GREEN = (90, 220, 110)
 
     def _draw_count_row(self):
-        """Bottom-of-screen 1..9 strip. Each digit is gray until it
-        has been hit, green afterwards. During the wrap fanfare
-        (_count_pos == 10) all nine read green with a gentle pulse so
-        the toddler sees the full row 'light up' before the reset."""
-        if not self._count_row_textures:
-            # 18 textures total. Built once, reused forever (until the
-            # renderer is recreated, which doesn't happen in practice).
-            for d in range(1, 10):
-                txt = str(d)
-                for hit, color in ((False, self._COUNT_ROW_GRAY),
-                                   (True,  self._COUNT_ROW_GREEN)):
-                    surf = self.font_count_row.render(txt, True, color)
-                    tex = Texture.from_surface(self.renderer, surf)
-                    self._count_row_textures[(d, hit)] = (
-                        tex, surf.get_width(), surf.get_height())
-
+        """Bottom-of-screen progress strip, laid out by count_row_layout:
+        1..9 in one row, 1..30 in three rows of ten. Each number is gray
+        until it has been hit, green afterwards. During the wrap fanfare
+        (_count_pos past the end) all read green with a gentle pulse so
+        the toddler sees the whole strip 'light up' before the reset."""
+        end = COUNT_TO[self.game_state]
+        font = self.font_count_row if end <= COUNT_ROW_LEN else self.font_count_grid
         w, h = self.size
-        all_hit = (self._count_pos > 9)
-        # Centre the 9 cells across the middle 80% of the screen.
-        band_left = w * 0.10
-        band_w = w * 0.80
-        cell_w = band_w / 9
-        row_y = int(h * 0.86)
+        all_hit = self._count_pos > end
         now = time.monotonic()
-        for d in range(1, 10):
-            hit = all_hit or d < self._count_pos
-            tex, tw, th = self._count_row_textures[(d, hit)]
-            cx = int(band_left + cell_w * (d - 0.5))
+        for n, cx, cy in count_row_layout(end, w, h):
+            hit = all_hit or n < self._count_pos
+            key = (n, hit, end)
+            entry = self._count_row_textures.get(key)
+            if entry is None:
+                color = self._COUNT_ROW_GREEN if hit else self._COUNT_ROW_GRAY
+                surf = font.render(str(n), True, color)
+                entry = (Texture.from_surface(self.renderer, surf),
+                         surf.get_width(), surf.get_height())
+                self._count_row_textures[key] = entry
+            tex, tw, th = entry
             if all_hit:
-                # Per-digit phase offset so the row "ripples" rather
+                # Per-number phase offset so the strip "ripples" rather
                 # than all pulsing in unison.
-                pulse = 1.0 + 0.10 * math.sin(now * 6.0 + d * 0.7)
+                pulse = 1.0 + 0.10 * math.sin(now * 6.0 + n * 0.7)
                 dw, dh = int(tw * pulse), int(th * pulse)
             else:
                 dw, dh = tw, th
-            tex.draw(dstrect=(cx - dw // 2, row_y - dh // 2, dw, dh))
+            tex.draw(dstrect=(cx - dw // 2, cy - dh // 2, dw, dh))
 
     # Per-mode colours used by the frame border (and the text pill
     # in the two non-smash modes). Calm, desaturated mid-tones — all
@@ -3161,6 +3225,7 @@ class Smashbox:
     MODE_COLORS = {
         "smash":        (110, 170, 130),    # soft sage green
         "counting":     (210, 165, 110),    # soft amber
+        "counting-30":  (200, 130, 150),    # soft rose
         "whack-a-mole": (120, 150, 195),    # soft slate blue
     }
 
@@ -3184,9 +3249,9 @@ class Smashbox:
             text = f"SMASH  ·  {self.smashed}   {self.chaos_label()}"
         elif self.game_state == "whack-a-mole":
             text = f"WHACK-A-MOLE  ·  hits: {self.game_hits}"
-        else:  # counting
-            shown = min(self._count_pos, 9)
-            text = f"COUNTING  ·  {shown}/9"
+        else:  # counting games
+            end = COUNT_TO[self.game_state]
+            text = f"COUNTING  ·  {min(self._count_pos, end)}/{end}"
         if text != self._banner_text:
             self._banner_text = text
             surf = self.font_hud.render(text, True, (255, 255, 255))
@@ -3247,9 +3312,9 @@ class Smashbox:
             game_line = "Mode:    smash (free play)   [g]"
         elif self.game_state == "whack-a-mole":
             game_line = f"Mode:    whack-a-mole  ({self.game_hits} hits)   [g]"
-        else:  # counting
-            shown = min(self._count_pos, 9)
-            game_line = f"Mode:    counting ({shown}/9)   [g]"
+        else:  # counting games
+            end = COUNT_TO[self.game_state]
+            game_line = f"Mode:    counting ({min(self._count_pos, end)}/{end})   [g]"
         lines = (
             f"Supervisor panel   ·   v{__version__}",
             "",
