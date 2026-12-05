@@ -2,8 +2,8 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""The game modes, played through Smashbox on SDL's offscreen video driver,
-which gives the Renderer a software backend without a display."""
+"""The game modes, played through Smashbox on SDL's offscreen video driver
+and its software renderer, which need neither a display nor GL."""
 
 import gc
 
@@ -46,6 +46,8 @@ def test_every_game_has_a_colour_and_title():
 def app(monkeypatch):
     pygame.quit()  # the session may have initialised the dummy driver
     monkeypatch.setenv("SDL_VIDEODRIVER", "offscreen")
+    # Smashbox asks for an accelerated renderer; the hint bypasses that.
+    monkeypatch.setenv("SDL_RENDER_DRIVER", "software")
     monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
     monkeypatch.setenv("SMASHBOX_WINDOWED", "1")
     monkeypatch.setattr(smashbox, "papirus_hat_present", lambda: False)
